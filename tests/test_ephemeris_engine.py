@@ -6,7 +6,12 @@ import warnings
 import pytest
 import pytz
 
-from stellium.core.models import ChartDateTime, ChartLocation
+from stellium.core.models import (
+    CelestialPosition,
+    ChartDateTime,
+    ChartLocation,
+    ObjectType,
+)
 from stellium.engines.ephemeris import (
     MissingEphemerisWarning,
     MockEphemerisEngine,
@@ -97,3 +102,74 @@ def test_swiss_ephemeris_engine():
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_missing_true_node_raises_value_error_instead_of_stop_iteration(monkeypatch):
+    """A skipped True Node must not leak a bare StopIteration.
+
+    When the True Node position is unavailable (for example a missing
+    ephemeris file), calculate_positions used to call next() on an empty
+    generator and raise StopIteration.
+    """
+    engine = SwissEphemerisEngine()
+    chart_datetime = ChartDateTime(
+        utc_datetime=dt.datetime(2000, 1, 1, 12, 0, tzinfo=pytz.UTC),
+        julian_day=2451545.0,
+    )
+    location = ChartLocation(latitude=0, longitude=0)
+
+    def fake_calculate_single_position(julian_day, object_id, object_name, config):
+        if object_name == "True Node":
+            return None
+        return CelestialPosition(
+            name=object_name,
+            object_type=ObjectType.PLANET,
+            longitude=0.0,
+        )
+
+    monkeypatch.setattr(
+        engine, "_calculate_single_position", fake_calculate_single_position
+    )
+
+    with pytest.raises(ValueError) as exc_info:
+        engine.calculate_positions(
+            chart_datetime, location, objects=["Sun", "True Node"]
+        )
+
+    assert "years 1-3000 CE" in str(exc_info.value)
+
+
+def test_chart_beyond_ephemeris_range_raises_value_error():
+    """A chart beyond the bundled ephemeris range raises a clear ValueError.
+
+    Previously every body was skipped with a MissingEphemerisWarning (only
+    the analytic Mean Apogee survived) and the South Node lookup then raised
+    a bare StopIteration.
+    """
+    engine = SwissEphemerisEngine()
+    chart_datetime = ChartDateTime(
+        utc_datetime=dt.datetime(3500, 1, 1, 12, 0, tzinfo=pytz.UTC),
+        julian_day=2999409.0,
+    )
+    location = ChartLocation(latitude=0, longitude=0)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", MissingEphemerisWarning)
+        with pytest.raises(ValueError) as exc_info:
+            engine.calculate_positions(chart_datetime, location)
+
+    message = str(exc_info.value)
+    assert "3500-01-01" in message
+    assert "years 1-3000 CE" in message
+
+
+def test_chart_builder_beyond_ephemeris_range_raises_value_error():
+    """The issue reproducer raises ValueError, not StopIteration."""
+    from stellium import ChartBuilder, Native
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", MissingEphemerisWarning)
+        with pytest.raises(ValueError) as exc_info:
+            ChartBuilder.from_native(Native("3500-01-01 12:00", (0, 0))).calculate()
+
+    assert "years 1-3000 CE" in str(exc_info.value)

@@ -264,6 +264,21 @@ class SwissEphemerisEngine:
             if position is not None:
                 positions.append(position)
 
+        # No positions at all, or the True Node was skipped: the True Node
+        # only has range-file (sepl_*) coverage, so its absence means the
+        # chart date is outside the bundled ephemeris range (or no usable
+        # ephemeris files are installed). Raise a clear error instead of a
+        # bare StopIteration from the South Node lookup below.
+        if not positions or (
+            "True Node" in objects and not any(p.name == "True Node" for p in positions)
+        ):
+            raise ValueError(
+                f"Could not calculate positions for "
+                f"{datetime.utc_datetime:%Y-%m-%d}: the bundled ephemeris "
+                "files cover years 1-3000 CE. Download ephemeris files for "
+                "this period and try again."
+            )
+
         # Add South Node (opposite of True Node)
         if "True Node" in objects:
             north_node = next(p for p in positions if p.name == "True Node")
